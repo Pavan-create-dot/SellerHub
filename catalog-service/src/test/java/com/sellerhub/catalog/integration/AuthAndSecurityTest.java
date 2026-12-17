@@ -54,6 +54,13 @@ class AuthAndSecurityTest {
     }
 
     @Test
+    void protectedEndpoint_withInvalidToken_returns401() throws Exception {
+        mockMvc.perform(get("/api/v1/sellers/me")
+                        .header("Authorization", "Bearer invalid.jwt.token"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void adminEndpoint_withSellerRole_returns403() throws Exception {
         String sellerToken = registerSeller(uniqueEmail(), "Password123!", "Seller One");
 
@@ -63,7 +70,7 @@ class AuthAndSecurityTest {
     }
 
     @Test
-    void product_ownedByAnotherSeller_cannotBeViewedOrModified() throws Exception {
+    void product_ownedByAnotherSeller_cannotBeViewedUpdatedOrSubmitted() throws Exception {
         String adminToken = loginAdmin();
         String sellerAToken = registerSeller(uniqueEmail(), "Password123!", "Seller A");
         String sellerBToken = registerSeller(uniqueEmail(), "Password123!", "Seller B");
@@ -99,6 +106,11 @@ class AuthAndSecurityTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(updateReq)))
                 .andExpect(status().isForbidden());
+
+        // Seller B cannot submit Seller A's product
+        mockMvc.perform(patch("/api/v1/products/" + productId + "/submit")
+                        .header("Authorization", "Bearer " + sellerBToken))
+                .andExpect(status().isForbidden());
     }
 
     private String uniqueEmail() {
@@ -117,7 +129,7 @@ class AuthAndSecurityTest {
     }
 
     private String loginAdmin() throws Exception {
-        LoginRequest req = new LoginRequest("admin@sellerhub.local", "Admin123!");
+        LoginRequest req = new LoginRequest("admin@sellerhub.local", "test-only-admin-password");
         MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(req)))

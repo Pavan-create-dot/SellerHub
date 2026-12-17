@@ -1,0 +1,9 @@
+jwt:
+  secret: test-only-dummy-jwt-secret-key-at-least-32-bytes
+  expiration-ms: 86400000
+
+app:
+  admin:
+    email: admin@sellerhub.local
+    password: test-only-admin-password
+    full-name: Platform Admin
