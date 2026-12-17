@@ -18,6 +18,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.support.PageableExecutionUtils;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -128,8 +129,15 @@ public class ProductService {
         return queryProducts(seller.getId(), status, category, searchQuery, pageable);
     }
 
-    public ProductResponse getProductById(String productId) {
-        return ProductResponse.from(findProductOrThrow(productId));
+    public ProductResponse getProductById(String productId, String requesterUserId, boolean isAdmin) {
+        Product product = findProductOrThrow(productId);
+        if (!isAdmin) {
+            Seller seller = sellerService.getSellerEntityByUserId(requesterUserId);
+            if (!product.getSellerId().equals(seller.getId())) {
+                throw new AccessDeniedException("You do not have permission to view this product");
+            }
+        }
+        return ProductResponse.from(product);
     }
 
     public Page<ProductResponse> listAdminProducts(
@@ -218,8 +226,11 @@ public class ProductService {
     }
 
     private Product findOwnedProductOrThrow(String productId, String sellerId) {
-        return productRepository.findByIdAndSellerId(productId, sellerId)
-                .orElseThrow(() -> new ResourceNotFoundException("Product not found for seller: " + productId));
+        Product product = findProductOrThrow(productId);
+        if (!product.getSellerId().equals(sellerId)) {
+            throw new AccessDeniedException("You do not have permission to modify this product");
+        }
+        return product;
     }
 
     private Product findProductOrThrow(String productId) {
