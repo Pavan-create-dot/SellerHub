@@ -1,0 +1,13 @@
+spring:
+  data:
+    mongodb:
+      auto-index-creation: true
+  kafka:
+    consumer:
+      group-id: notification-service
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+jwt:
+  secret: test-only-dummy-jwt-secret-key-at-least-32-bytes
