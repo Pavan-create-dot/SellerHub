@@ -7,3 +7,8 @@ app:
     email: admin@sellerhub.local
     password: test-only-admin-password
     full-name: Platform Admin
+
+spring:
+  task:
+    scheduling:
+      enabled: false
