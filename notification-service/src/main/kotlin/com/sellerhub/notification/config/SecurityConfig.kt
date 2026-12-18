@@ -26,7 +26,7 @@ class SecurityConfig(
             }
             .authorizeHttpRequests { auth ->
                 auth
-                    .requestMatchers("/actuator/health").permitAll()
+                    .requestMatchers("/actuator/health", "/actuator/prometheus").permitAll()
                     .requestMatchers("/api/v1/notifications/**", "/api/v1/audit-logs/**").hasRole("ADMIN")
                     .anyRequest().authenticated()
             }

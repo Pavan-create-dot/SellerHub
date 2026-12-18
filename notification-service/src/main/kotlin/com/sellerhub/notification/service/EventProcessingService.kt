@@ -7,6 +7,8 @@ import com.sellerhub.notification.event.ProductStatusChangedEvent
 import com.sellerhub.notification.event.SellerApprovedEvent
 import com.sellerhub.notification.repository.AuditLogRepository
 import com.sellerhub.notification.repository.NotificationRepository
+import io.micrometer.core.instrument.Counter
+import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Component
@@ -20,9 +22,13 @@ class AuditLogWriter(private val auditLogRepository: AuditLogRepository) {
 @Service
 class EventProcessingService(
     private val notificationRepository: NotificationRepository,
-    private val auditLogWriter: AuditLogWriter
+    private val auditLogWriter: AuditLogWriter,
+    meterRegistry: MeterRegistry
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
+    private val notificationsRecordedCounter: Counter = Counter.builder("sellerhub.notifications.recorded")
+        .description("Number of notifications recorded")
+        .register(meterRegistry)
 
     fun processSellerApproved(event: SellerApprovedEvent) {
         val notification = Notification(
@@ -100,15 +106,19 @@ class EventProcessingService(
     }
 
     private fun persistBoth(eventId: String, notification: Notification, auditLog: AuditLog) {
-        saveIdempotently("notifications", eventId) { notificationRepository.save(notification) }
+        if (saveIdempotently("notifications", eventId) { notificationRepository.save(notification) }) {
+            notificationsRecordedCounter.increment()
+        }
         saveIdempotently("audit_logs", eventId) { auditLogWriter.save(auditLog) }
     }
 
-    private fun saveIdempotently(collection: String, eventId: String, saveBlock: () -> Unit) {
-        try {
+    private fun saveIdempotently(collection: String, eventId: String, saveBlock: () -> Unit): Boolean {
+        return try {
             saveBlock()
+            true
         } catch (ex: DuplicateKeyException) {
             log.info("Skipping duplicate eventId {} in {}", eventId, collection)
+            false
         }
     }
 }
