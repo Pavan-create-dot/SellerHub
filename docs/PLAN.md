@@ -4,7 +4,7 @@
 
 **SellerHub** is an event-driven marketplace seller onboarding and product catalog platform built with two Spring Boot 3 microservices:
 
-1. **`catalog-service` (Java 17)**: Manages user accounts, seller onboarding/approvals, and the product catalog & lifecycle (`DRAFT -> SUBMITTED -> APPROVED | REJECTED`). Uses a **Transactional Outbox** in MongoDB (replica set) to reliably publish domain events to Apache Kafka, and syncs approved products (including price/stock updates) to Elasticsearch (Phase 9).
+1. **`catalog-service` (Java 17)**: Manages user accounts, seller onboarding/approvals, and the product catalog & lifecycle (`DRAFT -> SUBMITTED -> APPROVED | REJECTED`). Uses a **Transactional Outbox** in MongoDB (replica set) to reliably publish domain events to Apache Kafka (Elasticsearch search is optional future work, not built).
 2. **`notification-service` (Kotlin + Spring Boot 3)**: Consumes Kafka events, enforces per-collection idempotency, retries transient failures, routes poison messages to Dead-Letter Topics (DLT), persists notification and audit records in MongoDB, and exposes `ADMIN`-only JWT-protected query endpoints.
 
 ---
@@ -67,14 +67,13 @@ SellerHub/
 │           └── kotlin/com/sellerhub/notification/
 │               ├── unit/
 │               └── integration/
-├── k8s/                                # Kubernetes manifests for local kind cluster (Phase 8)
 ├── monitoring/
 │   ├── prometheus/
 │   │   └── prometheus.yml              # Scrape config for both services
 │   └── grafana/
 │       └── provisioning/               # Datasource + SellerHub dashboard JSON
-├── frontend/                           # Minimal React (Vite) UI (Phase 10)
-├── docker-compose.yml                  # Minimal MongoDB in Phase 1, Kafka in Phase 3, full stack in Phase 5
+├── frontend/                           # Optional future work, not built (React UI)
+├── docker-compose.yml                  # Full stack: MongoDB rs0, Kafka, both services, Prometheus, Grafana
 ├── .env.example                        # Environment variable template (no secrets)
 ├── .gitignore
 └── README.md                           # Architecture, setup, APIs, design decisions, troubleshooting
@@ -204,9 +203,8 @@ Processing an event writes to two separate collections: `notifications` and `aud
 - On startup, an `AdminSeeder` (`CommandLineRunner`) checks for an admin user and creates the initial `ADMIN` from environment variables (`ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FULL_NAME`), keeping credentials out of source code.
 - `notification-service` validates the shared JWT signature/secret and restricts `GET /api/v1/notifications` and `GET /api/v1/audit-logs` to `ADMIN` only.
 
-### 5.4 Keeping Elasticsearch Synchronized
-- When an `APPROVED` product's price or stock is updated via `PATCH /api/v1/products/{id}/inventory`, `catalog-service` also writes a `ProductInventoryUpdatedEvent` to `outbox_events` in the same transaction.
-- The Elasticsearch indexer (Phase 9) consumes both `ProductStatusChangedEvent` (`APPROVED` / `REJECTED`) and `ProductInventoryUpdatedEvent` so search results never serve stale prices or stock.
+### 5.4 Keeping Inventory Up to Date
+- When an `APPROVED` product's price or stock is updated via `PATCH /api/v1/products/{id}/inventory`, `catalog-service` also writes a `ProductInventoryUpdatedEvent` to `outbox_events` in the same transaction so downstream consumers (and future Elasticsearch indexing — optional future work, not built) stay synchronized.
 
 ---
 
@@ -242,7 +240,7 @@ Processing an event writes to two separate collections: `notifications` and `aud
 | `GET` | `/api/v1/admin/products` | `ADMIN` | List products (paginated, filter by `status`, `sellerId`, `category`) |
 | `PATCH` | `/api/v1/admin/products/{id}/approve` | `ADMIN` | Approve product (`SUBMITTED -> APPROVED`) + outbox event |
 | `PATCH` | `/api/v1/admin/products/{id}/reject` | `ADMIN` | Reject product (`SUBMITTED -> REJECTED`) + outbox event |
-| `GET` | `/api/v1/products/search` | Public / Authenticated | Full-text search across `APPROVED` products via Elasticsearch (Phase 9) |
+| `GET` | `/api/v1/products/search` | Public / Authenticated | Full-text search across `APPROVED` products via Elasticsearch (Optional future work, not built) |
 
 ### 6.2 `notification-service` (Port `8082`, Kotlin)
 | Method | Endpoint | Access | Description |
@@ -316,12 +314,8 @@ Processing an event writes to two separate collections: `notifications` and `aud
 - **Phase 0**: Architecture & plan (`docs/PLAN.md`)
 - **Phase 1**: `catalog-service` APIs with MongoDB & indexes, minimal `docker-compose.yml` (MongoDB), and basic GitHub Actions CI (`ci.yml`)
 - **Phase 2**: JWT authentication, `SELLER`/`ADMIN` roles (seller-only registration, env-seeded admin), validation, global error handling
-- **Phase 3**: Add Kafka to `docker-compose.yml` (plus MongoDB `rs0` replica set), Transactional Outbox + Kafka producer, Kotlin `notification-service` consumer with per-collection idempotency, retries, DLT, and `ADMIN`-only JWT endpoints
-- **Phase 4**: Unit tests (JUnit 5 + Mockito) & integration tests (Testcontainers with MongoDB replica set + Kafka)
-- **Phase 5**: Complete Docker Compose for the entire stack (MongoDB `rs0`, Kafka, services, Prometheus, Grafana)
-- **Phase 6**: Extend GitHub Actions CI pipeline (multi-service build, integration tests, Docker build checks)
-- **Phase 7**: Actuator health checks, Prometheus metrics, Grafana dashboard
-- **Phase 8**: Kubernetes manifests & local `kind` cluster deployment
-- **Phase 9**: Elasticsearch product search for `APPROVED` products (synced via outbox events including `PRODUCT_INVENTORY_UPDATED`)
-- **Phase 10**: Minimal React (Vite) UI
-- **Phase 11**: Final `README.md` with architecture diagram, setup steps, API examples, design decisions, and a **Troubleshooting** section (real bugs, root causes, and fixes)
+- **Phase 3a**: MongoDB `rs0` replica set + Kafka in `docker-compose.yml`, Transactional Outbox + scheduled Kafka publisher, unit & Testcontainers integration tests
+- **Phase 3b**: Kotlin `notification-service` consumer with per-collection idempotency, retries, DLT, `ADMIN`-only JWT endpoints, and Testcontainers integration tests
+- **Phase 4**: Complete Docker Compose stack (MongoDB `rs0`, Kafka, both services, Prometheus, Grafana), Actuator health/Prometheus metrics, custom counters, Grafana dashboard provisioning, and JaCoCo coverage
+- **Phase 5**: Final `README.md` with architecture diagram, setup steps, API examples, design decisions, and a **Troubleshooting** section (real bugs, root causes, and fixes)
+- **Optional future work, not built**: Elasticsearch product search (`GET /api/v1/products/search`) and React (Vite) UI (`frontend/`)
