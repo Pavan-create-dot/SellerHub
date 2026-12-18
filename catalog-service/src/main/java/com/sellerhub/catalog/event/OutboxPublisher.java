@@ -3,6 +3,8 @@ package com.sellerhub.catalog.event;
 import com.sellerhub.catalog.entity.OutboxEvent;
 import com.sellerhub.catalog.entity.OutboxStatus;
 import com.sellerhub.catalog.repository.OutboxEventRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -23,13 +25,22 @@ public class OutboxPublisher {
 
     private final OutboxEventRepository outboxEventRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
+    private final Counter outboxSentCounter;
+    private final Counter outboxFailedCounter;
 
     public OutboxPublisher(
             OutboxEventRepository outboxEventRepository,
-            KafkaTemplate<String, String> kafkaTemplate
+            KafkaTemplate<String, String> kafkaTemplate,
+            MeterRegistry meterRegistry
     ) {
         this.outboxEventRepository = outboxEventRepository;
         this.kafkaTemplate = kafkaTemplate;
+        this.outboxSentCounter = Counter.builder("sellerhub.outbox.events.sent")
+                .description("Number of outbox events published to Kafka")
+                .register(meterRegistry);
+        this.outboxFailedCounter = Counter.builder("sellerhub.outbox.events.failed")
+                .description("Number of outbox event publish failures")
+                .register(meterRegistry);
     }
 
     @Scheduled(fixedDelayString = "${outbox.poll-interval-ms:2000}")
@@ -47,6 +58,7 @@ public class OutboxPublisher {
             event.setStatus(OutboxStatus.SENT);
             event.setSentAt(Instant.now());
             outboxEventRepository.save(event);
+            outboxSentCounter.increment();
         } catch (Exception ex) {
             int nextRetries = event.getRetryCount() + 1;
             event.setRetryCount(nextRetries);
@@ -54,6 +66,7 @@ public class OutboxPublisher {
                 event.setStatus(OutboxStatus.FAILED);
             }
             outboxEventRepository.save(event);
+            outboxFailedCounter.increment();
             log.warn("Failed to publish outbox event {} (attempt {}): {}",
                     event.getEventId(), nextRetries, ex.getMessage());
         }

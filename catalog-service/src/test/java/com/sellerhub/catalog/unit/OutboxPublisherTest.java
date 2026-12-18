@@ -4,9 +4,10 @@ import com.sellerhub.catalog.entity.OutboxEvent;
 import com.sellerhub.catalog.entity.OutboxStatus;
 import com.sellerhub.catalog.event.OutboxPublisher;
 import com.sellerhub.catalog.repository.OutboxEventRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -29,8 +30,14 @@ class OutboxPublisherTest {
     @Mock
     private KafkaTemplate<String, String> kafkaTemplate;
 
-    @InjectMocks
+    private SimpleMeterRegistry meterRegistry;
     private OutboxPublisher outboxPublisher;
+
+    @BeforeEach
+    void setUp() {
+        meterRegistry = new SimpleMeterRegistry();
+        outboxPublisher = new OutboxPublisher(outboxEventRepository, kafkaTemplate, meterRegistry);
+    }
 
     @Test
     void publishPendingEvents_onSuccess_marksEventSent() {
@@ -52,6 +59,7 @@ class OutboxPublisherTest {
 
         assertEquals(OutboxStatus.SENT, event.getStatus());
         assertNotNull(event.getSentAt());
+        assertEquals(1.0, meterRegistry.counter("sellerhub.outbox.events.sent").count());
         verify(outboxEventRepository).save(event);
     }
 
@@ -76,6 +84,7 @@ class OutboxPublisherTest {
 
         assertEquals(5, event.getRetryCount());
         assertEquals(OutboxStatus.FAILED, event.getStatus());
+        assertEquals(1.0, meterRegistry.counter("sellerhub.outbox.events.failed").count());
         verify(outboxEventRepository).save(event);
     }
 }
