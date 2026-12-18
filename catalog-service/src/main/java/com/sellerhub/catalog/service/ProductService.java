@@ -8,6 +8,9 @@ import com.sellerhub.catalog.entity.Product;
 import com.sellerhub.catalog.entity.ProductStatus;
 import com.sellerhub.catalog.entity.Seller;
 import com.sellerhub.catalog.entity.SellerStatus;
+import com.sellerhub.catalog.event.OutboxService;
+import com.sellerhub.catalog.event.ProductInventoryUpdatedEvent;
+import com.sellerhub.catalog.event.ProductStatusChangedEvent;
 import com.sellerhub.catalog.exception.BusinessRuleException;
 import com.sellerhub.catalog.exception.DuplicateResourceException;
 import com.sellerhub.catalog.exception.ResourceNotFoundException;
@@ -20,27 +23,34 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.support.PageableExecutionUtils;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 @Service
 public class ProductService {
 
+    private static final String PRODUCT_EVENTS_TOPIC = "product.events";
+
     private final ProductRepository productRepository;
     private final SellerService sellerService;
     private final MongoTemplate mongoTemplate;
+    private final OutboxService outboxService;
 
     public ProductService(
             ProductRepository productRepository,
             SellerService sellerService,
-            MongoTemplate mongoTemplate
+            MongoTemplate mongoTemplate,
+            OutboxService outboxService
     ) {
         this.productRepository = productRepository;
         this.sellerService = sellerService;
         this.mongoTemplate = mongoTemplate;
+        this.outboxService = outboxService;
     }
 
     public ProductResponse createProduct(String userId, CreateProductRequest request) {
@@ -84,6 +94,7 @@ public class ProductService {
         return ProductResponse.from(productRepository.save(product));
     }
 
+    @Transactional
     public ProductResponse updateInventory(String userId, String productId, UpdateInventoryRequest request) {
         Seller seller = requireApprovedSeller(userId);
         Product product = findOwnedProductOrThrow(productId, seller.getId());
@@ -100,9 +111,25 @@ public class ProductService {
             product.setStockQuantity(request.stockQuantity());
         }
 
-        return ProductResponse.from(productRepository.save(product));
+        Product saved = productRepository.save(product);
+        String eventId = UUID.randomUUID().toString();
+        ProductInventoryUpdatedEvent payload = new ProductInventoryUpdatedEvent(
+                eventId,
+                "PRODUCT_INVENTORY_UPDATED",
+                "1.0",
+                Instant.now(),
+                saved.getId(),
+                saved.getSellerId(),
+                saved.getPrice(),
+                saved.getStockQuantity(),
+                userId
+        );
+        outboxService.saveEvent(eventId, PRODUCT_EVENTS_TOPIC, saved.getId(), "PRODUCT_INVENTORY_UPDATED", payload);
+
+        return ProductResponse.from(saved);
     }
 
+    @Transactional
     public ProductResponse submitProduct(String userId, String productId) {
         Seller seller = requireApprovedSeller(userId);
         Product product = findOwnedProductOrThrow(productId, seller.getId());
@@ -112,10 +139,13 @@ public class ProductService {
                     "Only DRAFT or REJECTED products can be submitted. Current status: " + product.getStatus());
         }
 
+        ProductStatus previousStatus = product.getStatus();
         product.setStatus(ProductStatus.SUBMITTED);
         product.setRejectionReason(null);
 
-        return ProductResponse.from(productRepository.save(product));
+        Product saved = productRepository.save(product);
+        saveProductStatusEvent(saved, previousStatus, userId, null);
+        return ProductResponse.from(saved);
     }
 
     public Page<ProductResponse> listSellerProducts(
@@ -149,6 +179,7 @@ public class ProductService {
         return queryProducts(sellerId, status, category, null, pageable);
     }
 
+    @Transactional
     public ProductResponse approveProduct(String productId, String adminUserId) {
         Product product = findProductOrThrow(productId);
         if (product.getStatus() != ProductStatus.SUBMITTED) {
@@ -156,14 +187,18 @@ public class ProductService {
                     "Only SUBMITTED products can be approved. Current status: " + product.getStatus());
         }
 
+        ProductStatus previousStatus = product.getStatus();
         product.setStatus(ProductStatus.APPROVED);
         product.setRejectionReason(null);
         product.setReviewedBy(adminUserId);
         product.setReviewedAt(Instant.now());
 
-        return ProductResponse.from(productRepository.save(product));
+        Product saved = productRepository.save(product);
+        saveProductStatusEvent(saved, previousStatus, adminUserId, null);
+        return ProductResponse.from(saved);
     }
 
+    @Transactional
     public ProductResponse rejectProduct(String productId, String adminUserId, String reason) {
         Product product = findProductOrThrow(productId);
         if (product.getStatus() != ProductStatus.SUBMITTED) {
@@ -171,12 +206,38 @@ public class ProductService {
                     "Only SUBMITTED products can be rejected. Current status: " + product.getStatus());
         }
 
+        ProductStatus previousStatus = product.getStatus();
         product.setStatus(ProductStatus.REJECTED);
         product.setRejectionReason(reason);
         product.setReviewedBy(adminUserId);
         product.setReviewedAt(Instant.now());
 
-        return ProductResponse.from(productRepository.save(product));
+        Product saved = productRepository.save(product);
+        saveProductStatusEvent(saved, previousStatus, adminUserId, reason);
+        return ProductResponse.from(saved);
+    }
+
+    private void saveProductStatusEvent(
+            Product saved,
+            ProductStatus previousStatus,
+            String changedBy,
+            String reason
+    ) {
+        String eventId = UUID.randomUUID().toString();
+        ProductStatusChangedEvent payload = new ProductStatusChangedEvent(
+                eventId,
+                "PRODUCT_STATUS_CHANGED",
+                "1.0",
+                Instant.now(),
+                saved.getId(),
+                saved.getSellerId(),
+                saved.getName(),
+                previousStatus.name(),
+                saved.getStatus().name(),
+                changedBy,
+                reason
+        );
+        outboxService.saveEvent(eventId, PRODUCT_EVENTS_TOPIC, saved.getId(), "PRODUCT_STATUS_CHANGED", payload);
     }
 
     private Page<ProductResponse> queryProducts(

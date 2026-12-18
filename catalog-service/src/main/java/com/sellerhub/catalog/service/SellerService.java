@@ -4,6 +4,8 @@ import com.sellerhub.catalog.dto.CreateSellerRequest;
 import com.sellerhub.catalog.dto.SellerResponse;
 import com.sellerhub.catalog.entity.Seller;
 import com.sellerhub.catalog.entity.SellerStatus;
+import com.sellerhub.catalog.event.OutboxService;
+import com.sellerhub.catalog.event.SellerApprovedEvent;
 import com.sellerhub.catalog.exception.BusinessRuleException;
 import com.sellerhub.catalog.exception.DuplicateResourceException;
 import com.sellerhub.catalog.exception.ResourceNotFoundException;
@@ -11,16 +13,22 @@ import com.sellerhub.catalog.repository.SellerRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Service
 public class SellerService {
 
-    private final SellerRepository sellerRepository;
+    private static final String SELLER_EVENTS_TOPIC = "seller.events";
 
-    public SellerService(SellerRepository sellerRepository) {
+    private final SellerRepository sellerRepository;
+    private final OutboxService outboxService;
+
+    public SellerService(SellerRepository sellerRepository, OutboxService outboxService) {
         this.sellerRepository = sellerRepository;
+        this.outboxService = outboxService;
     }
 
     public SellerResponse createSeller(String userId, CreateSellerRequest request) {
@@ -59,16 +67,34 @@ public class SellerService {
         return SellerResponse.from(seller);
     }
 
+    @Transactional
     public SellerResponse approveSeller(String id, String adminUserId) {
         Seller seller = findSellerOrThrow(id);
         if (seller.getStatus() != SellerStatus.PENDING) {
             throw new BusinessRuleException("Only PENDING sellers can be approved. Current status: " + seller.getStatus());
         }
+        Instant now = Instant.now();
         seller.setStatus(SellerStatus.APPROVED);
         seller.setRejectionReason(null);
         seller.setReviewedBy(adminUserId);
-        seller.setReviewedAt(Instant.now());
-        return SellerResponse.from(sellerRepository.save(seller));
+        seller.setReviewedAt(now);
+        Seller saved = sellerRepository.save(seller);
+
+        String eventId = UUID.randomUUID().toString();
+        SellerApprovedEvent payload = new SellerApprovedEvent(
+                eventId,
+                "SELLER_APPROVED",
+                "1.0",
+                now,
+                saved.getId(),
+                saved.getUserId(),
+                saved.getBusinessName(),
+                saved.getContactEmail(),
+                adminUserId
+        );
+        outboxService.saveEvent(eventId, SELLER_EVENTS_TOPIC, saved.getId(), "SELLER_APPROVED", payload);
+
+        return SellerResponse.from(saved);
     }
 
     public SellerResponse rejectSeller(String id, String adminUserId, String reason) {
